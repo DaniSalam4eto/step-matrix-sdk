@@ -135,6 +135,14 @@ PIECE_NAMES: tuple[str, ...] = tuple(TETROMINOS.keys())
 START_FALL_S = 0.85      # seconds per row at level 1
 MIN_FALL_S = 0.10        # speed cap
 SOFT_DROP_S = 0.05       # gravity period while DROP pad is held
+LEVEL_LINES = 5          # +1 level every N cleared lines
+LEVEL_SPEED_FACTOR = 0.85   # fall period multiplied by this each level
+
+# ── Scoring ────────────────────────────────────────────────────────────────
+LINE_SCORES: dict[int, int] = {1: 100, 2: 300, 3: 500, 4: 800}
+HARD_DROP_POINTS_PER_ROW = 2
+SOFT_DROP_POINTS_PER_ROW = 1
+WIN_SCORE = 1000
 
 # ── Auto-repeat (Delayed Auto Shift / Auto Repeat Rate) for LEFT/RIGHT ────
 DAS_S = 0.22             # initial delay before auto-repeat kicks in
@@ -166,6 +174,10 @@ class Tetris(Game):
         self._fall_acc: float = 0.0
         self._fall_period: float = START_FALL_S
         self._game_over: bool = False
+        self._won: bool = False
+        self._score: int = 0
+        self._lines: int = 0
+        self._level: int = 1
         # Auto-repeat timers. Negative = still inside DAS window; once they
         # cross zero we fire a move and subtract ARR_S.
         self._das_left: float = 0.0
@@ -231,6 +243,7 @@ class Tetris(Game):
                                  self._piece_col, self._piece_row + 1):
             self._piece_row += 1
             rows += 1
+        self._score += rows * HARD_DROP_POINTS_PER_ROW
         self._lock_piece()
         return rows
 
@@ -241,7 +254,21 @@ class Tetris(Game):
             r = self._piece_row + dr
             if 0 <= r < PF_H and 0 <= c < PF_W:
                 self._board[r][c] = color
-        self._clear_lines()
+        cleared = self._clear_lines()
+        if cleared:
+            self._score += LINE_SCORES.get(cleared, 0) * self._level
+            self._lines += cleared
+            new_level = 1 + self._lines // LEVEL_LINES
+            if new_level != self._level:
+                self._level = new_level
+                self._fall_period = max(
+                    MIN_FALL_S,
+                    START_FALL_S * (LEVEL_SPEED_FACTOR ** (self._level - 1)),
+                )
+        if self._score >= WIN_SCORE:
+            self._won = True
+            self._game_over = True
+            return
         self._spawn_piece()
 
     def _clear_lines(self) -> int:
@@ -255,6 +282,10 @@ class Tetris(Game):
     def _tick_gravity(self) -> None:
         if not self._try_move(0, 1):
             self._lock_piece()
+        else:
+            # Soft-drop bonus: each gravity-step while DROP is held gives 1pt.
+            if getattr(self, "_soft_dropping", False):
+                self._score += SOFT_DROP_POINTS_PER_ROW
 
     # ── jump-pad input ───────────────────────────────────────────────────
     @staticmethod
@@ -318,7 +349,8 @@ class Tetris(Game):
 
         # Soft drop: while DROP is held the piece falls much faster.
         effective_period = self._fall_period
-        if self._zone_active(ZONE_DROP, inp.pressed):
+        self._soft_dropping = self._zone_active(ZONE_DROP, inp.pressed)
+        if self._soft_dropping:
             effective_period = SOFT_DROP_S
 
         self._fall_acc += dt
