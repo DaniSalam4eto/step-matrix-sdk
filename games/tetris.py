@@ -125,6 +125,11 @@ PIECE_NAMES: tuple[str, ...] = tuple(TETROMINOS.keys())
 # ── Falling-speed pacing ───────────────────────────────────────────────────
 START_FALL_S = 0.85      # seconds per row at level 1
 MIN_FALL_S = 0.10        # speed cap
+SOFT_DROP_S = 0.05       # gravity period while DROP pad is held
+
+# ── Auto-repeat (Delayed Auto Shift / Auto Repeat Rate) for LEFT/RIGHT ────
+DAS_S = 0.22             # initial delay before auto-repeat kicks in
+ARR_S = 0.07             # repeat interval once DAS elapses
 
 
 class Tetris(Game):
@@ -152,6 +157,12 @@ class Tetris(Game):
         self._fall_acc: float = 0.0
         self._fall_period: float = START_FALL_S
         self._game_over: bool = False
+        # Auto-repeat timers. Negative = still inside DAS window; once they
+        # cross zero we fire a move and subtract ARR_S.
+        self._das_left: float = 0.0
+        self._das_right: float = 0.0
+        self._left_held: bool = False
+        self._right_held: bool = False
 
     # ── piece helpers ────────────────────────────────────────────────────
     def _random_piece(self) -> str:
@@ -236,13 +247,73 @@ class Tetris(Game):
         if not self._try_move(0, 1):
             self._lock_piece()
 
+    # ── jump-pad input ───────────────────────────────────────────────────
+    @staticmethod
+    def _zone_active(
+        zone: Tuple[int, int],
+        source,
+    ) -> bool:
+        c0, c1 = zone
+        for c in range(c0, c1 + 1):
+            for r in range(CTRL_ROW_MIN, CTRL_ROW_MAX + 1):
+                if (c, r) in source:
+                    return True
+        return False
+
+    def _handle_input(self, dt: float, inp: InputState) -> None:
+        # One-shot actions: rotate and hard-drop fire only on a fresh step.
+        if self._zone_active(ZONE_ROT, inp.entered):
+            self._try_rotate(1)
+        if self._zone_active(ZONE_DROP, inp.entered):
+            self._hard_drop()
+
+        # LEFT / RIGHT: instant on entry, then DAS -> ARR while held.
+        left_now = self._zone_active(ZONE_LEFT, inp.pressed)
+        right_now = self._zone_active(ZONE_RIGHT, inp.pressed)
+
+        if left_now and not self._left_held:
+            self._try_move(-1, 0)
+            self._das_left = -DAS_S
+        if right_now and not self._right_held:
+            self._try_move(1, 0)
+            self._das_right = -DAS_S
+
+        if left_now:
+            self._das_left += dt
+            while self._das_left >= 0.0:
+                if not self._try_move(-1, 0):
+                    break
+                self._das_left -= ARR_S
+        else:
+            self._das_left = 0.0
+
+        if right_now:
+            self._das_right += dt
+            while self._das_right >= 0.0:
+                if not self._try_move(1, 0):
+                    break
+                self._das_right -= ARR_S
+        else:
+            self._das_right = 0.0
+
+        self._left_held = left_now
+        self._right_held = right_now
+
     def update(self, dt: float, inp: InputState) -> None:
         if self._game_over:
             self._done = True
             return
+
+        self._handle_input(dt, inp)
+
+        # Soft drop: while DROP is held the piece falls much faster.
+        effective_period = self._fall_period
+        if self._zone_active(ZONE_DROP, inp.pressed):
+            effective_period = SOFT_DROP_S
+
         self._fall_acc += dt
-        while self._fall_acc >= self._fall_period and not self._game_over:
-            self._fall_acc -= self._fall_period
+        while self._fall_acc >= effective_period and not self._game_over:
+            self._fall_acc -= effective_period
             self._tick_gravity()
 
     def render(self, fb: Framebuffer) -> None:
