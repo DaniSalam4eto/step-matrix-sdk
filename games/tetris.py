@@ -54,6 +54,15 @@ ZONE_ROT = (4, 7)
 ZONE_DROP = (8, 11)
 ZONE_RIGHT = (12, 15)
 
+ZONE_COLORS: dict[Tuple[int, int], Color] = {
+    ZONE_LEFT: (40, 130, 240),
+    ZONE_ROT: (170, 80, 230),
+    ZONE_DROP: (240, 140, 30),
+    ZONE_RIGHT: (40, 210, 110),
+}
+
+WALL_COLOR: Color = (45, 45, 75)
+
 
 # ── Tetromino shapes ───────────────────────────────────────────────────────
 # Each piece has four rotation states (Super Rotation System-ish, simplified).
@@ -300,6 +309,7 @@ class Tetris(Game):
         self._right_held = right_now
 
     def update(self, dt: float, inp: InputState) -> None:
+        self._last_pressed = inp.pressed
         if self._game_over:
             self._done = True
             return
@@ -316,20 +326,73 @@ class Tetris(Game):
             self._fall_acc -= effective_period
             self._tick_gravity()
 
-    def render(self, fb: Framebuffer) -> None:
-        fb.clear()
-        # Locked cells.
+    # ── rendering ────────────────────────────────────────────────────────
+    @staticmethod
+    def _dim(color: Color, factor: float) -> Color:
+        return (
+            int(color[0] * factor),
+            int(color[1] * factor),
+            int(color[2] * factor),
+        )
+
+    def _ghost_row(self) -> int:
+        r = self._piece_row
+        while not self._collides(self._piece, self._piece_rot,
+                                 self._piece_col, r + 1):
+            r += 1
+        return r
+
+    def _render_walls(self, fb: Framebuffer) -> None:
+        for r in range(PF_ROW_MIN, PF_ROW_MAX + 1):
+            fb.set(WALL_LEFT_COL, r, WALL_COLOR)
+            fb.set(WALL_RIGHT_COL, r, WALL_COLOR)
+        for c in range(WALL_LEFT_COL, WALL_RIGHT_COL + 1):
+            fb.set(c, WALL_BOTTOM_ROW, WALL_COLOR)
+
+    def _render_board(self, fb: Framebuffer) -> None:
         for r in range(PF_H):
             for c in range(PF_W):
                 cell = self._board[r][c]
                 if cell is not None:
                     fb.set(PF_COL_MIN + c, PF_ROW_MIN + r, cell)
-        # Current falling piece.
+
+    def _render_piece(self, fb: Framebuffer) -> None:
+        if self._game_over:
+            return
+        cells = self._piece_cells(self._piece, self._piece_rot)
         color = self._piece_color(self._piece)
-        for (dc, dr) in self._piece_cells(self._piece, self._piece_rot):
+        ghost_r = self._ghost_row()
+        if ghost_r != self._piece_row:
+            ghost_color = self._dim(color, 0.22)
+            for (dc, dr) in cells:
+                fb.set(PF_COL_MIN + self._piece_col + dc,
+                       PF_ROW_MIN + ghost_r + dr,
+                       ghost_color)
+        for (dc, dr) in cells:
             fb.set(PF_COL_MIN + self._piece_col + dc,
                    PF_ROW_MIN + self._piece_row + dr,
                    color)
+
+    def _render_controls(self, fb: Framebuffer, inp_pressed) -> None:
+        for zone, color in ZONE_COLORS.items():
+            c0, c1 = zone
+            is_active = inp_pressed is not None and self._zone_active(zone, inp_pressed)
+            interior = self._dim(color, 0.55 if is_active else 0.18)
+            for c in range(c0, c1 + 1):
+                for r in range(CTRL_ROW_MIN, CTRL_ROW_MAX + 1):
+                    edge = (c == c0 or c == c1
+                            or r == CTRL_ROW_MIN or r == CTRL_ROW_MAX)
+                    fb.set(c, r, color if edge else interior)
+
+    def render(self, fb: Framebuffer) -> None:
+        fb.clear()
+        self._render_walls(fb)
+        self._render_board(fb)
+        self._render_piece(fb)
+        # render() does not receive InputState, so the controls draw with
+        # their idle palette here. update() saves the latest pressed set so
+        # we can highlight whichever zone is currently held.
+        self._render_controls(fb, getattr(self, "_last_pressed", None))
 
     def render_tv(self, surface: DisplayBackend) -> None:
         w, h = surface.size()
