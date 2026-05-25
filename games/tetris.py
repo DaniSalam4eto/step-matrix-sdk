@@ -23,6 +23,7 @@ from __future__ import annotations
 import random
 from typing import List, Optional, Tuple
 
+from stepmatrix import glyphs
 from stepmatrix.framebuffer import Framebuffer
 from stepmatrix.game import Game, GameContext, RoundResult
 from stepmatrix.input import InputState
@@ -144,6 +145,9 @@ HARD_DROP_POINTS_PER_ROW = 2
 SOFT_DROP_POINTS_PER_ROW = 1
 WIN_SCORE = 1000
 
+# ── Endcard ────────────────────────────────────────────────────────────────
+ENDCARD_HOLD_S = 6.0     # how long to hold the win/lose card before restarting
+
 # ── Auto-repeat (Delayed Auto Shift / Auto Repeat Rate) for LEFT/RIGHT ────
 DAS_S = 0.22             # initial delay before auto-repeat kicks in
 ARR_S = 0.07             # repeat interval once DAS elapses
@@ -178,6 +182,7 @@ class Tetris(Game):
         self._score: int = 0
         self._lines: int = 0
         self._level: int = 1
+        self._end_anim_t: float = 0.0
         # Auto-repeat timers. Negative = still inside DAS window; once they
         # cross zero we fire a move and subtract ARR_S.
         self._das_left: float = 0.0
@@ -342,7 +347,10 @@ class Tetris(Game):
     def update(self, dt: float, inp: InputState) -> None:
         self._last_pressed = inp.pressed
         if self._game_over:
-            self._done = True
+            # Hold the endcard for ENDCARD_HOLD_S before the host restarts.
+            self._end_anim_t += dt
+            if self._end_anim_t >= ENDCARD_HOLD_S:
+                self._done = True
             return
 
         self._handle_input(dt, inp)
@@ -416,6 +424,34 @@ class Tetris(Game):
                             or r == CTRL_ROW_MIN or r == CTRL_ROW_MAX)
                     fb.set(c, r, color if edge else interior)
 
+    def _render_endcard(self, fb: Framebuffer) -> None:
+        """Cup + score for a win, dimmed board + flashing border for a loss."""
+        if self._won:
+            # Trophy cup centered in the upper half of the playfield.
+            cup_h, cup_w = glyphs.glyph_size(glyphs.CUP)
+            top = max(0, (PF_ROW_MAX - cup_h) // 2 - 4)
+            left = max(0, (self.ctx.cols - cup_w) // 2)
+            glyphs.draw_glyph(fb, glyphs.CUP, top, left, (255, 215, 0))
+            # Score digits centered below the cup along the row axis.
+            glyphs.draw_text_centered(
+                fb, str(self._score), (0, 255, 120),
+                scale=1, spacing=1, y_offset=cup_h // 2 + 3,
+            )
+        else:
+            # Loss: keep the locked board visible but flash a red frame.
+            phase = int(self._end_anim_t * 4) % 2 == 0
+            color = (200, 30, 30) if phase else (60, 0, 0)
+            for c in range(self.ctx.cols):
+                fb.set(c, 0, color)
+                fb.set(c, PF_ROW_MAX, color)
+            for r in range(PF_ROW_MIN, PF_ROW_MAX + 1):
+                fb.set(WALL_LEFT_COL, r, color)
+                fb.set(WALL_RIGHT_COL, r, color)
+            glyphs.draw_text_centered(
+                fb, str(self._score), (255, 80, 80),
+                scale=1, spacing=1, y_offset=-2,
+            )
+
     def render(self, fb: Framebuffer) -> None:
         fb.clear()
         self._render_walls(fb)
@@ -425,20 +461,66 @@ class Tetris(Game):
         # their idle palette here. update() saves the latest pressed set so
         # we can highlight whichever zone is currently held.
         self._render_controls(fb, getattr(self, "_last_pressed", None))
+        if self._game_over:
+            self._render_endcard(fb)
 
+    # ── TV display ───────────────────────────────────────────────────────
     def render_tv(self, surface: DisplayBackend) -> None:
         w, h = surface.size()
         surface.fill((6, 8, 18))
+
         surface.draw_text(
             "TETRIS",
-            (w // 2, h // 2),
+            (w // 2, int(h * 0.10)),
             color=(0, 220, 240),
-            size=max(36, h // 10),
+            size=max(34, h // 12),
+            center=True,
+        )
+
+        if self._won:
+            status_text = "YOU WIN!"
+            status_color = (0, 255, 120)
+        elif self._game_over:
+            status_text = "GAME OVER"
+            status_color = (255, 80, 80)
+        else:
+            status_text = f"Level {self._level}"
+            status_color = (200, 200, 230)
+
+        surface.draw_text(
+            status_text,
+            (w // 2, int(h * 0.26)),
+            color=status_color,
+            size=max(22, h // 18),
+            center=True,
+        )
+
+        surface.draw_text(
+            f"Score   {self._score}",
+            (w // 2, int(h * 0.50)),
+            color=(255, 220, 0),
+            size=max(54, h // 7),
+            center=True,
+        )
+
+        surface.draw_text(
+            f"Lines   {self._lines}",
+            (w // 2, int(h * 0.72)),
+            color=(180, 200, 220),
+            size=max(22, h // 18),
+            center=True,
+        )
+
+        surface.draw_text(
+            f"Next: {self._next_piece}",
+            (w // 2, int(h * 0.88)),
+            color=(160, 160, 200),
+            size=max(18, h // 24),
             center=True,
         )
 
     def on_exit(self) -> RoundResult:
-        return RoundResult()
+        return RoundResult(scores={1: self._score})
 
     @property
     def finished(self) -> bool:
