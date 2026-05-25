@@ -122,6 +122,11 @@ TETROMINOS: dict[str, dict] = {
 PIECE_NAMES: tuple[str, ...] = tuple(TETROMINOS.keys())
 
 
+# ── Falling-speed pacing ───────────────────────────────────────────────────
+START_FALL_S = 0.85      # seconds per row at level 1
+MIN_FALL_S = 0.10        # speed cap
+
+
 class Tetris(Game):
 
     NAME = "Tetris"
@@ -144,6 +149,9 @@ class Tetris(Game):
         self._piece_rot: int = 0
         self._piece_col: int = PF_W // 2 - 2
         self._piece_row: int = 0
+        self._fall_acc: float = 0.0
+        self._fall_period: float = START_FALL_S
+        self._game_over: bool = False
 
     # ── piece helpers ────────────────────────────────────────────────────
     def _random_piece(self) -> str:
@@ -156,15 +164,86 @@ class Tetris(Game):
         return TETROMINOS[name]["color"]
 
     def _spawn_piece(self) -> None:
-        """Pull the next piece in, prep a new one. Caller checks collision."""
+        """Pull the next piece in, prep a new one. Sets game-over on collision."""
         self._piece = self._next_piece
         self._next_piece = self._random_piece()
         self._piece_rot = 0
         self._piece_col = PF_W // 2 - 2
         self._piece_row = 0
+        if self._collides(self._piece, self._piece_rot,
+                          self._piece_col, self._piece_row):
+            self._game_over = True
+
+    # ── collision + movement ─────────────────────────────────────────────
+    def _collides(self, name: str, rot: int, col: int, row: int) -> bool:
+        for (dc, dr) in self._piece_cells(name, rot):
+            c = col + dc
+            r = row + dr
+            if c < 0 or c >= PF_W or r < 0 or r >= PF_H:
+                return True
+            if self._board[r][c] is not None:
+                return True
+        return False
+
+    def _try_move(self, dc: int, dr: int) -> bool:
+        new_c = self._piece_col + dc
+        new_r = self._piece_row + dr
+        if self._collides(self._piece, self._piece_rot, new_c, new_r):
+            return False
+        self._piece_col = new_c
+        self._piece_row = new_r
+        return True
+
+    def _try_rotate(self, step: int) -> bool:
+        new_rot = (self._piece_rot + step) % 4
+        # Simple wall kicks: try the rotated piece at horizontal offsets.
+        for kick in (0, -1, 1, -2, 2):
+            if not self._collides(self._piece, new_rot,
+                                  self._piece_col + kick, self._piece_row):
+                self._piece_rot = new_rot
+                self._piece_col += kick
+                return True
+        return False
+
+    def _hard_drop(self) -> int:
+        rows = 0
+        while not self._collides(self._piece, self._piece_rot,
+                                 self._piece_col, self._piece_row + 1):
+            self._piece_row += 1
+            rows += 1
+        self._lock_piece()
+        return rows
+
+    def _lock_piece(self) -> None:
+        color = self._piece_color(self._piece)
+        for (dc, dr) in self._piece_cells(self._piece, self._piece_rot):
+            c = self._piece_col + dc
+            r = self._piece_row + dr
+            if 0 <= r < PF_H and 0 <= c < PF_W:
+                self._board[r][c] = color
+        self._clear_lines()
+        self._spawn_piece()
+
+    def _clear_lines(self) -> int:
+        new_board = [row for row in self._board if any(cell is None for cell in row)]
+        cleared = PF_H - len(new_board)
+        for _ in range(cleared):
+            new_board.insert(0, [None] * PF_W)
+        self._board = new_board
+        return cleared
+
+    def _tick_gravity(self) -> None:
+        if not self._try_move(0, 1):
+            self._lock_piece()
 
     def update(self, dt: float, inp: InputState) -> None:
-        pass
+        if self._game_over:
+            self._done = True
+            return
+        self._fall_acc += dt
+        while self._fall_acc >= self._fall_period and not self._game_over:
+            self._fall_acc -= self._fall_period
+            self._tick_gravity()
 
     def render(self, fb: Framebuffer) -> None:
         fb.clear()
